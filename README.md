@@ -28,7 +28,7 @@ ffmpeg 需要带 **libx264**（Windows 官方 gyan.dev / BtbN 的 build 都有�
 - **只录画面**：无声音、无光标。
 - 录制中屏幕上**不显示框线**（会被一起录进去），只显示框外的控制条和把手。
 - 只验证过 Windows 10/11。进程声明了 DPI aware，其他缩放比例理论上可用，没有逐档实测。
-- **ffmpeg 写不进某些目录**：作者这台机器上 `%LOCALAPPDATA%`、`Downloads` 根目录、`C:\WINDOWS\TEMP` 都会被拒（`Error opening output ...: Permission denied`）。原因是用户目录的 ACL 里有 `Everyone: 拒绝 删除子文件夹及文件`，而 ffmpeg 打开输出文件要 DELETE 权限。所以中间文件默认落在**插件目录**，成片再由 Python 拷到 Downloads（Python 只写新文件，不需要 DELETE）。你机器上如果 `recordings\` 也写不进，设 `DSH_RECORDER_WORK` 指到一个能写的目录。写不进时现在会明确报错退出（退出码 2，面板显示「录制失败：写不进文件」），不再静默产出空文件。
+- **ffmpeg 可能写不进某些目录**：作者这台机器装了 360，它的主动防御会拦 `ffmpeg.exe` 写 `Downloads` 根、`%LOCALAPPDATA%`、`C:\WINDOWS\TEMP`（报 `Error opening output ...: Permission denied`），但放行 Python 与工作区。判据：同一个目录用 PowerShell/Python 写新文件成功、用 `ffmpeg -f lavfi -i testsrc` 写失败，就是被拦了（`Get-Acl` 里那条 `Everyone: 拒绝 删除子文件夹及文件` 不是原因——能写的工作区上也有同一条）。所以中间文件默认落在**插件目录**，成片再由 Python 拷到 Downloads。你机器上如果 `recordings\` 也写不进，设 `DSH_RECORDER_WORK` 指到一个能写的目录。写不进时现在会明确报错退出（退出码 2，面板显示「录制失败：写不进文件」），不再静默产出空文件。
 - 改了面板文案要 **Ctrl+R 刷新页面**才看得到（宿主缓存了 client bundle）。
 
 ---
