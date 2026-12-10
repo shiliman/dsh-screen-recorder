@@ -102,12 +102,17 @@ _init_dpi()
 SCALE = _dpi_scale()
 
 
-def plan_output(w, h):
+def plan_output(w, h, alpha=False):
     """按框的原比例算出输出尺寸：最长边不超过 1280×720，宽高取偶数。
 
     800×600 → 960×720；1920×1080 → 1280×720；1920×200 → 1280×134。
     输出画布就是这个尺寸，所以内容铺满、不留黑边，也不裁掉框里的东西。
+
+    透明模式例外：画布固定 1280×720，框比例不是 16:9 时框外那块留白 alpha=0，
+    方便把成片叠到别的视频/画面上（"透明"的意义就在这里）。
     """
+    if alpha:
+        return OUT_W, OUT_H
     s = min(OUT_W / max(1, w), OUT_H / max(1, h))
     ow = max(2, int(round(w * s / 2.0)) * 2)
     oh = max(2, int(round(h * s / 2.0)) * 2)
@@ -201,6 +206,39 @@ def is_stop_requested():
     return bool(u.GetAsyncKeyState(0x78) & 0x8000)  # F9
 
 
+# ---- 界面偏好：控制条字号倍率（A- / A+ 调节，落盘到 config.json，下次沿用） ----
+CONFIG = os.path.join(RUNDIR, "config.json")
+UI_SCALE_MIN, UI_SCALE_MAX, UI_SCALE_STEP = 0.8, 2.0, 0.1
+
+
+def load_ui_scale():
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            v = float(json.load(f).get("uiFontScale", 1.0))
+        return round(min(UI_SCALE_MAX, max(UI_SCALE_MIN, v)), 2)
+    except Exception:
+        return 1.0
+
+
+def save_ui_scale(v):
+    try:
+        os.makedirs(RUNDIR, exist_ok=True)
+        data = {}
+        if os.path.exists(CONFIG):
+            try:
+                with open(CONFIG, encoding="utf-8") as f:
+                    data = json.load(f) or {}
+            except Exception:
+                data = {}
+        if not isinstance(data, dict):
+            data = {}
+        data["uiFontScale"] = round(float(v), 2)
+        with open(CONFIG, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print("CONFIG-WARN", e)
+
+
 class Hotkeys:
     """录制中改框：Ctrl+PageUp/PageDown 缩放，Ctrl+方向键 平移。"""
 
@@ -244,7 +282,11 @@ class Hotkeys:
 
 
 class ControlBar:
-    """录制中的悬浮控制条：计时 / 锁定 / 暂停 / 结束 / 取消。整个窗口放在选框外，不会被录进去。"""
+    """录制中的悬浮控制条：计时 / 锁定 / 暂停 / 结束 / 取消。整个窗口放在选框外，不会被录进去。
+
+    字号可调：条上「A-」「A+」按 0.1 步进放大缩小（0.8–2.0 倍），倍率写进 config.json，
+    下次录制沿用；调字号时控制条按内容重新量宽高，不会把字裁掉。
+    """
 
     W, H = int(800 * SCALE), int(58 * SCALE)
 
@@ -254,6 +296,7 @@ class ControlBar:
         self.tk = tk
         self.root = tk_root()
         self.box = box
+        self.fs = load_ui_scale()
         self.win = tk.Toplevel(self.root)
         self.win.overrideredirect(True)
         self.win.attributes("-topmost", True)
@@ -279,8 +322,10 @@ class ControlBar:
         bx = min(max(0, bx), sw - self.W)
         self.win.geometry(f"{self.W}x{self.H}+{bx}+{by}")
 
-        body = tk.Frame(self.win, bg=BG, padx=int(10 * SCALE), pady=int(8 * SCALE))
+        s = SCALE * self.fs
+        body = tk.Frame(self.win, bg=BG, padx=int(10 * s), pady=int(8 * s))
         body.pack(fill="both", expand=True)
+        self.body = body
         self.btn_stop = self._btn(body, "结束", self.stop)
         self.btn_stop.pack(side="right", padx=(6, 0))
         self.btn_pause = self._btn(body, "暂停", self.toggle_pause)
@@ -289,10 +334,14 @@ class ControlBar:
         self.btn_cancel.pack(side="right", padx=(6, 0))
         self.btn_lock = self._btn(body, "锁定", self.toggle_lock)
         self.btn_lock.pack(side="right", padx=(6, 0))
-        self.dot = tk.Label(body, text="●", fg=RED, bg=BG, font=("Microsoft YaHei", int(14 * SCALE), "bold"))
+        self.btn_plus = self._btn(body, "A+", lambda: self.adjust_scale(+UI_SCALE_STEP), small=True)
+        self.btn_plus.pack(side="right", padx=(6, 0))
+        self.btn_minus = self._btn(body, "A-", lambda: self.adjust_scale(-UI_SCALE_STEP), small=True)
+        self.btn_minus.pack(side="right", padx=(6, 0))
+        self.dot = tk.Label(body, text="●", fg=RED, bg=BG, font=("Microsoft YaHei", int(14 * s), "bold"))
         self.dot.pack(side="left")
         self.lbl = tk.Label(body, text="REC 00:00", fg=FG, bg=BG,
-                            font=("Microsoft YaHei", int(11 * SCALE)), anchor="w")
+                            font=("Microsoft YaHei", int(11 * s)), anchor="w")
         self.lbl.pack(side="left", fill="x", expand=True, padx=(2, 8))
         for w_ in (body, self.lbl, self.dot):
             w_.bind("<ButtonPress-1>", self._drag_start)
@@ -300,6 +349,48 @@ class ControlBar:
             w_.bind("<ButtonRelease-1>", self._drag_end)
         self.win.update_idletasks()
         self.root.update()
+        self._fit()
+
+    def _fit(self):
+        """按当前字号把窗口量成内容大小，并重新贴到框下方（放不下就翻到上方）。"""
+        try:
+            self.win.update_idletasks()
+            reqw = self.win.winfo_reqwidth()
+            reqh = self.win.winfo_reqheight()
+        except Exception:
+            return
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        # 宽度跟内容走（字号小时不必留一大片空白），下限只保证 A- / A+ / 锁定 / 取消 / 暂停 / 结束 排得下
+        self.W = min(sw, max(int(420 * SCALE), reqw))
+        self.H = max(int(58 * SCALE), reqh)
+        x, y, w, h = self.box
+        bx = min(max(0, x), sw - self.W)
+        by = y + h + 10
+        if by + self.H > sh:
+            by = y - self.H - 10
+        if by < 0:
+            by = min(max(0, y + h + 10), sh - self.H)
+        self.win.geometry(f"{self.W}x{self.H}+{bx}+{by}")
+
+    def adjust_scale(self, delta):
+        """A- / A+：调字号倍率，立即生效并记住（下次录制沿用）。"""
+        self.fs = round(min(UI_SCALE_MAX, max(UI_SCALE_MIN, self.fs + delta)), 2)
+        save_ui_scale(self.fs)
+        s = SCALE * self.fs
+        try:
+            self.body.configure(padx=int(10 * s), pady=int(8 * s))
+            self.dot.configure(font=("Microsoft YaHei", int(14 * s), "bold"))
+            self.lbl.configure(font=("Microsoft YaHei", int(11 * s)))
+            for b in (self.btn_lock, self.btn_cancel, self.btn_pause, self.btn_stop):
+                b.configure(font=("Microsoft YaHei", int(10 * s)),
+                            padx=int(12 * s), pady=int(4 * s))
+            for b in (self.btn_minus, self.btn_plus):
+                b.configure(font=("Microsoft YaHei", int(10 * s)),
+                            padx=int(5 * s), pady=int(4 * s))
+        except Exception:
+            pass
+        self._fit()
 
     def _btn_rects(self):
         out = {}
@@ -369,12 +460,13 @@ class ControlBar:
                 if fn:
                     fn()
 
-    def _btn(self, parent, text, cmd):
+    def _btn(self, parent, text, cmd, small=False):
+        s = SCALE * self.fs
         b = self.tk.Button(
             parent, text=text, command=cmd, bg="#1b2530", fg=FG,
             activebackground="#243242", activeforeground="#ffffff",
-            relief="flat", bd=0, padx=int(12 * SCALE), pady=int(4 * SCALE),
-            font=("Microsoft YaHei", int(10 * SCALE)),
+            relief="flat", bd=0, padx=int((5 if small else 12) * s), pady=int(4 * s),
+            font=("Microsoft YaHei", int(10 * s)),
         )
         b.bind("<Button-1>", self._note_tk, add="+")
         return b
@@ -628,9 +720,11 @@ def _relayout(bar, outline, handles, box):
         handles.move(box)
     if bar:
         try:
+            sw = bar.root.winfo_screenwidth()
+            sh = bar.root.winfo_screenheight()
             bar.win.geometry(
-                f"{ControlBar.W}x{ControlBar.H}+{min(max(0, x), 1920 - ControlBar.W)}"
-                f"+{min(max(0, y + h + 10), 1080 - ControlBar.H)}"
+                f"{bar.W}x{bar.H}+{min(max(0, x), sw - bar.W)}"
+                f"+{min(max(0, y + h + 10), sh - bar.H)}"
             )
         except Exception:
             pass
@@ -647,10 +741,14 @@ def record(box, duration=None, ui=True, auto_test=False):
     os.makedirs(WORK, exist_ok=True)
     os.makedirs(DOWNLOADS, exist_ok=True)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    mkv = os.path.join(WORK, f"rec-{stamp}.mkv")
-    mp4 = os.path.join(WORK, f"rec-{stamp}.mp4")
+    # 透明模式：留白（contain 的空白区）alpha=0，成品走 QuickTime Animation(mov)，
+    # 因为 mp4/H.264 的 yuv420p 没有 alpha 通道——"透明"在 mp4 里只能是黑色。
+    alpha = os.environ.get("DSH_RECORDER_ALPHA") == "1"
+    ext = ".mov" if alpha else ".mkv"
+    mkv = os.path.join(WORK, f"rec-{stamp}{ext}")   # 直录文件；alpha 模式下它本身就是成品
+    mp4 = os.path.join(WORK, f"rec-{stamp}.mp4")    # 转封装成品（仅非 alpha）
 
-    out_w, out_h = plan_output(w, h)
+    out_w, out_h = plan_output(w, h, alpha)
     grab = Grabber(out_w, out_h)
     # ffmpeg 的报错必须留下来：写不进去时（磁盘权限/路径非法）它会立刻退出，
     # 只吞掉 stderr 就会录出 0 帧还报「成功」。这里落到文件，失败时贴进结果。
@@ -661,19 +759,25 @@ def record(box, duration=None, ui=True, auto_test=False):
         err_fp = open(err_log, "w+", encoding="utf-8", errors="replace")
     except OSError as e:
         print("ERRLOG-WARN", e)
+    # qtrle(QuickTime Animation)带 alpha，体积比 H.264 大一个量级，换来的是"真透明"；
+    # 非 alpha 仍走 libx264 + yuv420p（体积小、兼容性好）。
+    enc = (
+        ["-c:v", "qtrle", "-pix_fmt", "argb"]
+        if alpha
+        else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"]
+    )
     proc = subprocess.Popen(
         [FFMPEG, "-y", "-loglevel", "error",
          "-f", "rawvideo", "-pixel_format", "bgra",
          "-video_size", f"{out_w}x{out_h}", "-framerate", str(FPS), "-i", "-",
-         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-         "-pix_fmt", "yuv420p", mkv],
+         *enc, mkv],
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=err_fp if err_fp else subprocess.DEVNULL,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    write_state(state="recording", started=time.time(), out=mp4, box=[x, y, w, h],
-                out_size=[out_w, out_h], fps=FPS)
+    write_state(state="recording", started=time.time(), out=(mkv if alpha else mp4), box=[x, y, w, h],
+                out_size=[out_w, out_h], fps=FPS, alpha=alpha)
 
     # ffmpeg 的 stdin 写可能阻塞（编码跟不上/磁盘压力），绝不能让主线程卡在写管道上，
     # 否则 Tk 事件循环停摆，控制条按钮看起来"没反应"。用有界队列 + 写线程，满了丢帧。
@@ -803,22 +907,26 @@ def record(box, duration=None, ui=True, auto_test=False):
                 pass
         final = None
         if not discard and os.path.exists(mkv) and os.path.getsize(mkv) > 0:
-            subprocess.run(
-                [FFMPEG, "-y", "-loglevel", "error", "-i", mkv, "-c", "copy",
-                 "-movflags", "+faststart", mp4],
-                check=False,
-            )
-            try:
-                os.remove(mkv)
-            except OSError:
-                pass
-            if os.path.exists(mp4) and os.path.getsize(mp4) > 0:
-                final = os.path.join(DOWNLOADS, os.path.basename(mp4))
+            if alpha:
+                src = mkv  # qtrle/mov 直录即成品，不再转封装（转封装会丢 alpha 的兼容性）
+            else:
+                subprocess.run(
+                    [FFMPEG, "-y", "-loglevel", "error", "-i", mkv, "-c", "copy",
+                     "-movflags", "+faststart", mp4],
+                    check=False,
+                )
                 try:
-                    shutil.copy2(mp4, final)
+                    os.remove(mkv)
+                except OSError:
+                    pass
+                src = mp4
+            if os.path.exists(src) and os.path.getsize(src) > 0:
+                final = os.path.join(DOWNLOADS, os.path.basename(src))
+                try:
+                    shutil.copy2(src, final)
                 except Exception as e:
                     print("COPY-WARN", e)
-                    final = mp4
+                    final = src
         if discard:
             for p in (mkv, mp4):
                 try:
@@ -847,7 +955,7 @@ def record(box, duration=None, ui=True, auto_test=False):
         print("RECORD-FAIL", msg)
         raise SystemExit(2)
     write_state(state="done", out=final, seconds=round(active, 1), frames=frames,
-                out_size=[out_w, out_h], box=[x, y, w, h])
+                out_size=[out_w, out_h], box=[x, y, w, h], alpha=alpha)
     print("SAVED", final, os.path.getsize(final) if final and os.path.exists(final) else 0)
     return final
 

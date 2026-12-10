@@ -17,6 +17,43 @@ export const inject = [];
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DATA = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'dsh-screen-recorder');
 const STATE = path.join(DATA, 'state.json');
+const CONFIG = path.join(DATA, 'config.json');
+const UI_MIN = 0.8;
+const UI_MAX = 2.0;
+const UI_STEP = 0.1;
+
+
+/** 控制条字号倍率：与 recorder.py 共用 config.json 的 uiFontScale（0.8–2.0）。 */
+function readUiScale() {
+  try {
+    const j = JSON.parse(readFileSync(CONFIG, 'utf8'));
+    const v = Number(j && j.uiFontScale);
+    if (!Number.isFinite(v)) return 1.0;
+    return Math.round(Math.min(UI_MAX, Math.max(UI_MIN, v)) * 100) / 100;
+  } catch {
+    return 1.0;
+  }
+}
+
+
+function writeUiScale(v) {
+  const scale = Math.round(Math.min(UI_MAX, Math.max(UI_MIN, v)) * 100) / 100;
+  let data = {};
+  try {
+    const j = JSON.parse(readFileSync(CONFIG, 'utf8'));
+    if (j && typeof j === 'object' && !Array.isArray(j)) data = j;
+  } catch {
+    data = {};
+  }
+  data.uiFontScale = scale;
+  try {
+    mkdirSync(DATA, { recursive: true });
+    writeFileSync(CONFIG, JSON.stringify(data, null, 2), 'utf8');
+  } catch {
+    // 写不进去就算了：recorder 会退回默认 1.0，面板跟着显示读到的值
+  }
+  return scale;
+}
 const STOP = path.join(DATA, 'stop');
 const DOWNLOADS = path.join(os.homedir(), 'Downloads', '录屏');
 
@@ -33,6 +70,11 @@ const PYTHON_CANDIDATES = [
 const START_TIMEOUT_MS = 12_000;
 const STOP_TIMEOUT_MS = 8_000;
 const POLL_STEP_MS = 500;
+
+// 录制模式：opaque = mp4(H.264，空白补黑)；alpha = mov(QuickTime Animation，空白真透明)。
+// 存在宿主进程内存里：重启 DSH 复位成 opaque，面板会显示当前值，不做静默持久化。
+let RECORD_MODE = process.env.DSH_RECORDER_ALPHA === '1' ? 'alpha' : 'opaque';
+const MODES = { opaque: 'mp4 · 补黑', alpha: 'mov · 透明' };
 
 function json(res, code, body) {
   res.statusCode = code;
@@ -102,6 +144,9 @@ function status() {
     recorder: RECORDER,
     recorderOk: recorderReady(),
     downloads: DOWNLOADS,
+    mode: RECORD_MODE,
+    modeLabel: MODES[RECORD_MODE],
+    uiScale: readUiScale(),
     at: Date.now(),
   };
 }
@@ -139,6 +184,7 @@ function startRecorder() {
         stdio: ['ignore', logFd === null ? 'ignore' : logFd, logFd === null ? 'ignore' : logFd],
         windowsHide: true,
         cwd: path.dirname(RECORDER),
+        env: { ...process.env, DSH_RECORDER_ALPHA: RECORD_MODE === 'alpha' ? '1' : '0' },
       });
     } catch (err) {
       if (logFd !== null) {
@@ -257,6 +303,69 @@ export function apply(ctx) {
       }
       const r = await startRecorder();
       return json(res, 200, r);
+    },
+  });
+
+  whenWebServer({
+    kind: 'exact',
+    path: '/dsh-screen-recorder/font',
+    handler: async (req, res) => {
+      if (req.method !== 'POST') {
+        return json(res, 200, { ok: true, uiScale: readUiScale() });
+      }
+      let raw = '';
+      try {
+        raw = String(new URL(req.url, 'http://127.0.0.1').searchParams.get('s') || '');
+      } catch {
+        raw = '';
+      }
+      const delta = Number(raw);
+      if (!Number.isFinite(delta) || delta === 0) {
+        return json(res, 400, { ok: false, error: '缺少或非法的字号增量 s=<±0.1|目标倍率>' });
+      }
+      // 传 ±0.1 表示相对调整；传绝对值（如 1.3）也认：>0.5 且不超范围时按绝对值处理
+      const cur = readUiScale();
+      const want = Math.abs(delta) >= 0.5 && Math.abs(delta) <= UI_MAX ? delta : cur + delta;
+      const scale = writeUiScale(want);
+      return json(res, 200, {
+        ok: true,
+        uiScale: scale,
+        message: `控制条字号 ${scale.toFixed(1)}×（下一次录制生效）`,
+      });
+    },
+  });
+
+  whenWebServer({
+    kind: 'exact',
+    path: '/dsh-screen-recorder/mode',
+    handler: async (req, res) => {
+      if (req.method !== 'POST') {
+        return json(res, 405, { ok: false, message: '只接受 POST' });
+      }
+      let m = '';
+      try {
+        m = String(new URL(req.url, 'http://127.0.0.1').searchParams.get('m') || '');
+      } catch {
+        m = '';
+      }
+      if (!m) return json(res, 400, { ok: false, error: '缺少模式参数 m=opaque|alpha' });
+      if (!MODES[m]) return json(res, 400, { ok: false, error: `不认识的模式：${m}` });
+      const s = status();
+      // 录制中切模式没有意义（编码器已经按旧模式起来了），直接拒绝并说明，别静默忽略。
+      if (s.state === 'recording' || s.state === 'selecting') {
+        return json(res, 409, {
+          ok: false,
+          error: '正在录制，结束后再切模式',
+          mode: RECORD_MODE,
+        });
+      }
+      RECORD_MODE = m;
+      return json(res, 200, {
+        ok: true,
+        mode: RECORD_MODE,
+        modeLabel: MODES[RECORD_MODE],
+        message: `已切到 ${MODES[RECORD_MODE]}，下一次录制生效`,
+      });
     },
   });
 
