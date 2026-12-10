@@ -1,6 +1,6 @@
 {
   "name": "dsh-screen-recorder",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "小范围录屏：右侧栏点开始，屏幕上拖一个框，等比缩放录到 720p，不裁不拉伸，空处补黑。",
   "type": "module",
   "main": "index.js",

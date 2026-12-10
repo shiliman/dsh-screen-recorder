@@ -48,7 +48,9 @@ def _find_ffmpeg():
 FFMPEG = _find_ffmpeg()
 DOWNLOADS = os.path.join(os.path.expanduser("~"), "Downloads", "录屏")
 RUNDIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP", "."), "dsh-screen-recorder")
-WORK = os.environ.get("DSH_RECORDER_WORK") or os.path.join(RUNDIR, "recordings")
+WORK = os.environ.get("DSH_RECORDER_WORK") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "recordings"
+)
 os.makedirs(RUNDIR, exist_ok=True)
 STATE = os.path.join(RUNDIR, "state.json")
 STOP = os.path.join(RUNDIR, "stop")
@@ -650,6 +652,15 @@ def record(box, duration=None, ui=True, auto_test=False):
 
     out_w, out_h = plan_output(w, h)
     grab = Grabber(out_w, out_h)
+    # ffmpeg 的报错必须留下来：写不进去时（磁盘权限/路径非法）它会立刻退出，
+    # 只吞掉 stderr 就会录出 0 帧还报「成功」。这里落到文件，失败时贴进结果。
+    err_log = os.path.join(WORK, "ffmpeg-err.log")
+    err_fp = None
+    err_text = ""
+    try:
+        err_fp = open(err_log, "w+", encoding="utf-8", errors="replace")
+    except OSError as e:
+        print("ERRLOG-WARN", e)
     proc = subprocess.Popen(
         [FFMPEG, "-y", "-loglevel", "error",
          "-f", "rawvideo", "-pixel_format", "bgra",
@@ -658,7 +669,7 @@ def record(box, duration=None, ui=True, auto_test=False):
          "-pix_fmt", "yuv420p", mkv],
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=err_fp if err_fp else subprocess.DEVNULL,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     write_state(state="recording", started=time.time(), out=mp4, box=[x, y, w, h],
@@ -704,6 +715,10 @@ def record(box, duration=None, ui=True, auto_test=False):
         while True:
             t0 = time.perf_counter()
             hk.apply(box)
+            if proc.poll() is not None:
+                # ffmpeg 已经退出（最常见：输出路径写不进去）。再转下去只会录到空，
+                # 直接收尾，让后面的错误分支把原因说出来。
+                break
             if tuple(box) != prev_box:
                 prev_box = tuple(box)
                 _relayout(bar, outline, handles, box)
@@ -777,6 +792,15 @@ def record(box, duration=None, ui=True, auto_test=False):
             outline.close()
         if handles:
             handles.close()
+        # 收尾时把 ffmpeg 的 stderr 读出来：写不进去时全靠它说明原因
+        if err_fp:
+            try:
+                err_fp.flush()
+                err_fp.seek(0)
+                err_text = err_fp.read().strip()
+                err_fp.close()
+            except OSError:
+                pass
         final = None
         if not discard and os.path.exists(mkv) and os.path.getsize(mkv) > 0:
             subprocess.run(
@@ -806,6 +830,8 @@ def record(box, duration=None, ui=True, auto_test=False):
                 bar.status("已取消，文件已删除", "#c9d3df", hold=1.8)
             elif final:
                 bar.status(f"已保存 {os.path.basename(final)}", ACC, hold=2.6)
+            elif err_text:
+                bar.status("录制失败：写不进文件", "#e06c75", hold=2.6)
             else:
                 bar.status("没有录到内容", "#f0c674", hold=2.0)
             bar.close()
@@ -813,6 +839,13 @@ def record(box, duration=None, ui=True, auto_test=False):
         write_state(state="idle", cancelled=True)
         print("CANCELLED")
         return None
+    if final is None:
+        lines = [ln for ln in (err_text or "").splitlines() if ln.strip()]
+        msg = " · ".join(lines[-3:]) if lines else f"ffmpeg 没有产出文件（{WORK}）"
+        write_state(state="error", error=msg, box=[x, y, w, h], out_size=[out_w, out_h],
+                    frames=frames, seconds=round(active, 1))
+        print("RECORD-FAIL", msg)
+        raise SystemExit(2)
     write_state(state="done", out=final, seconds=round(active, 1), frames=frames,
                 out_size=[out_w, out_h], box=[x, y, w, h])
     print("SAVED", final, os.path.getsize(final) if final and os.path.exists(final) else 0)

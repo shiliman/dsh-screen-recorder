@@ -17,7 +17,7 @@ DeepSeek Harness（DSH）插件：在屏幕上拖一个框，只录框里的内�
 | ffmpeg | 环境变量 `DSH_FFMPEG` → PATH 里的 `ffmpeg` → 插件目录 `tools\ffmpeg\bin\ffmpeg.exe` | 点开始会弹一条明确报错，不会静默失败 | 把 ffmpeg 放进 PATH，或设 `DSH_FFMPEG=C:\你的路径\ffmpeg.exe` |
 | Python 3.9+ | 环境变量 `DSH_PYTHON` → `$DSH_HOME\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe` → 插件目录 `.venv\Scripts\python.exe` → PATH 里的 `python` / `python3` | 点开始报「找不到 python」 | 设 `DSH_PYTHON`，或确保 `python` 在 PATH（只用标准库，不用装依赖） |
 | 成片目录 | `~/Downloads/录屏/`（中文目录名，作者习惯） | 会自动创建 | 改 `recorder.py` 顶部的 `DOWNLOADS` |
-| 中间文件 | `%LOCALAPPDATA%\dsh-screen-recorder\recordings\` | 会自动创建 | 设环境变量 `DSH_RECORDER_WORK` |
+| 中间文件 | 插件目录下的 `recordings\`（即 `node_modules\dsh-screen-recorder\recordings\`） | 会自动创建，录完删中间 mkv | 设环境变量 `DSH_RECORDER_WORK` 指到别处 |
 
 ffmpeg 需要带 **libx264**（Windows 官方 gyan.dev / BtbN 的 build 都有）。不带的话会在启动那一步报错。
 
@@ -28,6 +28,7 @@ ffmpeg 需要带 **libx264**（Windows 官方 gyan.dev / BtbN 的 build 都有�
 - **只录画面**：无声音、无光标。
 - 录制中屏幕上**不显示框线**（会被一起录进去），只显示框外的控制条和把手。
 - 只验证过 Windows 10/11。进程声明了 DPI aware，其他缩放比例理论上可用，没有逐档实测。
+- **ffmpeg 写不进某些目录**：作者这台机器上 `%LOCALAPPDATA%`、`Downloads` 根目录、`C:\WINDOWS\TEMP` 都会被拒（`Error opening output ...: Permission denied`）。原因是用户目录的 ACL 里有 `Everyone: 拒绝 删除子文件夹及文件`，而 ffmpeg 打开输出文件要 DELETE 权限。所以中间文件默认落在**插件目录**，成片再由 Python 拷到 Downloads（Python 只写新文件，不需要 DELETE）。你机器上如果 `recordings\` 也写不进，设 `DSH_RECORDER_WORK` 指到一个能写的目录。写不进时现在会明确报错退出（退出码 2，面板显示「录制失败：写不进文件」），不再静默产出空文件。
 - 改了面板文案要 **Ctrl+R 刷新页面**才看得到（宿主缓存了 client bundle）。
 
 ---
