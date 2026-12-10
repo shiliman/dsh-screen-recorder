@@ -1,0 +1,29 @@
+{
+  "name": "dsh-screen-recorder",
+  "version": "0.2.0",
+  "description": "小范围录屏：右侧栏点开始，屏幕上拖一个框，等比缩放录到 720p，不裁不拉伸，空处补黑。",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-slots"]
+    }
+  },
+  "engines": {
+    "node": ">=22",
+    "dsh": ">=0.1.7-rc.1"
+  },
+  "keywords": ["dsh", "dsh-plugin", "screen-recorder", "screen-capture"],
+  "license": "MIT"
+}

@@ -1,0 +1,18 @@
+# 录制产物
+recordings/
+*.mp4
+*.mkv
+*.webm
+
+# 测试脚手架
+tmp/
+
+# Python
+__pycache__/
+*.pyc
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

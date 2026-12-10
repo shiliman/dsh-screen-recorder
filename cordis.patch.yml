@@ -1,0 +1,6 @@
+# dsh-screen-recorder：右侧栏的「录屏」入口。
+# 面板在 lib/client.js；开始/停止/状态接口在 index.js，录制本身由 recorder.py 完成。
+- insert:
+    - id: dsh-screen-recorder
+      name: dsh-screen-recorder
+      config: {}
